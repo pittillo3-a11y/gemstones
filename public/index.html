@@ -1,37 +1,186 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Project Gem Stones</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gemstones</title>
   <style>
-    body { background:#111; color:#ddd; font-family: monospace; margin:0; padding:1em; }
-    #log { white-space: pre-wrap; height: 70vh; overflow-y: auto; border:1px solid #333; padding:1em; }
-    #input { width:100%; background:#222; color:#ddd; border:1px solid #444; padding:0.5em; font-family:monospace; }
+    :root {
+      --bg: #0c0c0d;
+      --pane: #161618;
+      --border: #2a2a2e;
+      --text: #e8e6e3;
+      --muted: #9a9690;
+      --accent: #d4893a;
+      --friend: #e2c56a;
+      --foe: #e07070;
+      --item: #6a9bd1;
+      --item-dim: #4a6a8a;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: "Source Serif 4", Georgia, serif; }
+    body { display: flex; flex-direction: column; overflow: hidden; }
+
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0.6rem 1rem; background: #111; border-bottom: 1px solid var(--border);
+      font-family: system-ui, sans-serif; font-size: 0.9rem;
+    }
+    header .title { font-weight: 600; letter-spacing: 0.04em; color: var(--accent); }
+    header .status { display: flex; gap: 1.2rem; color: var(--muted); font-size: 0.85rem; }
+    header .status span b { color: var(--text); font-weight: 500; }
+
+    main {
+      flex: 1; display: grid;
+      grid-template-columns: 1fr 280px;
+      grid-template-rows: 1fr auto;
+      gap: 0;
+      min-height: 0;
+    }
+
+    #story {
+      grid-column: 1; grid-row: 1;
+      background: var(--pane);
+      border-right: 1px solid var(--border);
+      padding: 1.2rem 1.4rem;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      line-height: 1.55;
+      font-size: 1.05rem;
+    }
+    #story .room-name { color: var(--accent); font-weight: 600; }
+    #story .exits { color: var(--muted); }
+
+    aside {
+      grid-column: 2; grid-row: 1 / span 2;
+      background: #121214;
+      border-left: 1px solid var(--border);
+      display: flex; flex-direction: column;
+      font-family: system-ui, sans-serif; font-size: 0.85rem;
+    }
+    aside h3 {
+      margin: 0; padding: 0.7rem 0.9rem;
+      font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase;
+      color: var(--muted); border-bottom: 1px solid var(--border);
+    }
+    #inventory, #map-placeholder {
+      flex: 1; padding: 0.8rem 0.9rem; overflow-y: auto; color: var(--muted);
+    }
+    #inventory .item { color: var(--item); cursor: pointer; }
+    #inventory .item:hover { text-decoration: underline; }
+
+    #command-bar {
+      grid-column: 1; grid-row: 2;
+      display: flex; border-top: 1px solid var(--border); background: #111;
+    }
+    #command {
+      flex: 1; background: transparent; border: none; color: var(--text);
+      padding: 0.85rem 1.2rem; font-family: inherit; font-size: 1.05rem; outline: none;
+    }
+    #command::placeholder { color: #555; }
+
+    .posture {
+      display: inline-block; width: 14px; height: 14px; border-radius: 2px;
+      background: var(--accent); margin-right: 0.4rem; vertical-align: middle;
+    }
   </style>
 </head>
 <body>
-  <div id="log">Connecting...</div>
-  <input id="input" placeholder="Type a command and press Enter" autofocus>
+  <header>
+    <div class="title">GEMSTONES</div>
+    <div class="status">
+      <span>HP <b id="hp">—</b></span>
+      <span>Mana <b id="mana">—</b></span>
+      <span><span class="posture" id="posture-dot"></span><b id="posture">standing</b></span>
+      <span id="room-name">—</span>
+    </div>
+  </header>
+
+  <main>
+    <div id="story">Connecting…</div>
+    <aside>
+      <h3>Inventory</h3>
+      <div id="inventory">Nothing carried.</div>
+      <h3>Map</h3>
+      <div id="map-placeholder">Local map will appear here.</div>
+    </aside>
+    <div id="command-bar">
+      <input id="command" placeholder="Type a command…" autocomplete="off" spellcheck="false">
+    </div>
+  </main>
+
   <script>
-    const log = document.getElementById('log');
-    const input = document.getElementById('input');
+    const story = document.getElementById('story');
+    const command = document.getElementById('command');
+    const hpEl = document.getElementById('hp');
+    const manaEl = document.getElementById('mana');
+    const postureEl = document.getElementById('posture');
+    const roomNameEl = document.getElementById('room-name');
+    const inventoryEl = document.getElementById('inventory');
+
+    const history = [];
+    let historyIndex = -1;
+
     const ws = new WebSocket(`ws://${location.host}`);
+
     function add(text) {
-      log.textContent += text + '\n';
-      log.scrollTop = log.scrollHeight;
+      const div = document.createElement('div');
+      div.textContent = text;
+      story.appendChild(div);
+      story.scrollTop = story.scrollHeight;
     }
+
+    function updateStatus(text) {
+      // Very light parsing of score-style lines for the header
+      const hp = text.match(/HP:\s*(\d+)\/(\d+)/);
+      const mana = text.match(/Mana:\s*(\d+)\/(\d+)/);
+      const posture = text.match(/Posture:\s*(\w+)/);
+      if (hp) hpEl.textContent = hp[1] + '/' + hp[2];
+      if (mana) manaEl.textContent = mana[1] + '/' + mana[2];
+      if (posture) postureEl.textContent = posture[1];
+    }
+
     ws.onopen = () => {
-      const name = prompt('What is your name?', 'Traveler') || 'Traveler';
-      ws.send(JSON.stringify({ type:'login', name }));
+      const name = prompt('Character name?', 'Traveler') || 'Traveler';
+      ws.send(JSON.stringify({ type: 'login', name }));
+      command.focus();
     };
+
     ws.onmessage = (e) => {
       const msg = JSON.parse(e.data);
-      if (msg.type === 'text') add(msg.text);
+      if (msg.type === 'text') {
+        add(msg.text);
+        updateStatus(msg.text);
+        // crude room name grab from first line
+        const first = msg.text.split('\n')[0];
+        if (first && !first.startsWith('You ') && !first.startsWith('Welcome')) {
+          roomNameEl.textContent = first;
+        }
+      }
     };
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && input.value.trim()) {
-        ws.send(JSON.stringify({ type:'command', text: input.value }));
-        input.value = '';
+
+    command.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && command.value.trim()) {
+        const text = command.value.trim();
+        history.push(text);
+        historyIndex = history.length;
+        ws.send(JSON.stringify({ type: 'command', text }));
+        command.value = '';
+      } else if (e.key === 'ArrowUp') {
+        if (historyIndex > 0) {
+          historyIndex--;
+          command.value = history[historyIndex];
+        }
+        e.preventDefault();
+      } else if (e.key === 'ArrowDown') {
+        if (historyIndex < history.length - 1) {
+          historyIndex++;
+          command.value = history[historyIndex];
+        } else {
+          historyIndex = history.length;
+          command.value = '';
+        }
+        e.preventDefault();
       }
     });
   </script>
