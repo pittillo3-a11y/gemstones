@@ -6,7 +6,6 @@ const Database = require('better-sqlite3');
 
 const db = new Database(path.join(__dirname, '../data/game.db'));
 
-// Core schema aligned with Project Gemstones planning
 db.exec(`
   CREATE TABLE IF NOT EXISTS rooms (
     id INTEGER PRIMARY KEY,
@@ -70,6 +69,16 @@ db.exec(`
     worn INTEGER DEFAULT 0,
     properties_override TEXT
   );
+
+  CREATE TABLE IF NOT EXISTS creatures (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT,
+    room_id INTEGER,
+    hp INTEGER DEFAULT 20,
+    max_hp INTEGER DEFAULT 20,
+    hostile INTEGER DEFAULT 1
+  );
 `);
 
 function seed() {
@@ -79,7 +88,6 @@ function seed() {
   const insertRoom = db.prepare('INSERT INTO rooms (id, name, description, indoor) VALUES (?, ?, ?, ?)');
   const insertExit = db.prepare('INSERT INTO room_exits (from_room_id, direction, to_room_id) VALUES (?, ?, ?)');
 
-  // Minimal Endor-style starting set
   insertRoom.run(1, 'Endor Town Square', 'The heart of Endor. Cobblestones underfoot, wooden buildings around the square, and the smell of bread and woodsmoke.', 1);
   insertRoom.run(2, 'North Street', 'The main northern street of Endor. Shops and houses line both sides.', 1);
   insertRoom.run(3, 'East Street', 'Eastern street. You hear hammering from the smithy.', 1);
@@ -89,22 +97,34 @@ function seed() {
   insertRoom.run(7, 'Smithy', 'A hot, noisy smithy. Tools hang on the walls and a sword rests on the anvil.', 1);
   insertRoom.run(8, 'General Store', 'Shelves packed with everyday goods.', 1);
 
-  insertExit.run(1, 'north', 2);
-  insertExit.run(2, 'south', 1);
-  insertExit.run(1, 'east', 3);
-  insertExit.run(3, 'west', 1);
-  insertExit.run(1, 'west', 4);
-  insertExit.run(4, 'east', 1);
-  insertExit.run(1, 'south', 5);
-  insertExit.run(5, 'north', 1);
-  insertExit.run(4, 'south', 6);
-  insertExit.run(6, 'north', 4);
-  insertExit.run(3, 'east', 7);
-  insertExit.run(7, 'west', 3);
-  insertExit.run(4, 'west', 8);
-  insertExit.run(8, 'east', 4);
+  insertExit.run(1, 'north', 2); insertExit.run(2, 'south', 1);
+  insertExit.run(1, 'east', 3); insertExit.run(3, 'west', 1);
+  insertExit.run(1, 'west', 4); insertExit.run(4, 'east', 1);
+  insertExit.run(1, 'south', 5); insertExit.run(5, 'north', 1);
+  insertExit.run(4, 'south', 6); insertExit.run(6, 'north', 4);
+  insertExit.run(3, 'east', 7); insertExit.run(7, 'west', 3);
+  insertExit.run(4, 'west', 8); insertExit.run(8, 'east', 4);
 
-  console.log('Seeded starting rooms.');
+  // Templates
+  const t = db.prepare('INSERT INTO item_templates (id, name, short_desc, long_desc, wearable, container) VALUES (?, ?, ?, ?, ?, ?)');
+  t.run(1, 'rusty sword', 'a rusty sword', 'A worn short sword with a nicked edge.', 0, 0);
+  t.run(2, 'leather backpack', 'a leather backpack', 'A simple leather pack.', 1, 1);
+  t.run(3, 'loaf of bread', 'a loaf of bread', 'A fresh loaf.', 0, 0);
+  t.run(4, 'iron sword', 'an iron sword', 'A newly forged iron sword.', 0, 0);
+
+  // Instances in rooms
+  const i = db.prepare('INSERT INTO item_instances (template_id, location_type, location_id) VALUES (?, ?, ?)');
+  i.run(1, 'room', 1);
+  i.run(2, 'room', 1);
+  i.run(3, 'room', 6);
+  i.run(4, 'room', 7);
+
+  // Creature
+  db.prepare('INSERT INTO creatures (name, description, room_id, hp, max_hp) VALUES (?, ?, ?, ?, ?)').run(
+    'giant rat', 'A large mangy rat with yellow teeth.', 5, 18, 18
+  );
+
+  console.log('Seeded starting world.');
 }
 seed();
 
@@ -133,10 +153,63 @@ function getExits(roomId) {
   return db.prepare('SELECT direction, to_room_id FROM room_exits WHERE from_room_id = ?').all(roomId);
 }
 
+function itemsInRoom(roomId) {
+  return db.prepare(`
+    SELECT ii.id, COALESCE(ii.custom_name, it.name) as name, it.short_desc
+    FROM item_instances ii
+    JOIN item_templates it ON ii.template_id = it.id
+    WHERE ii.location_type = 'room' AND ii.location_id = ?
+  `).all(roomId);
+}
+
+function playerItems(charId) {
+  return db.prepare(`
+    SELECT ii.id, COALESCE(ii.custom_name, it.name) as name, ii.worn, it.wearable
+    FROM item_instances ii
+    JOIN item_templates it ON ii.template_id = it.id
+    WHERE ii.location_type = 'character' AND ii.location_id = ?
+  `).all(charId);
+}
+
+function creaturesInRoom(roomId) {
+  return db.prepare('SELECT * FROM creatures WHERE room_id = ? AND hp > 0').all(roomId);
+}
+
 function describeRoom(room) {
   if (!room) return 'You are nowhere.';
   const exits = getExits(room.id).map(e => e.direction).join(', ') || 'none';
-  return `${room.name}\n${room.description}\nObvious exits: ${exits}`;
+  const items = itemsInRoom(room.id);
+  const creats = creaturesInRoom(room.id);
+  let t = `${room.name}\n${room.description}\nObvious exits: ${exits}`;
+  if (items.length) t += '\nYou also see: ' + items.map(i => i.short_desc || i.name).join(', ');
+  if (creats.length) t += '\nCreatures here: ' + creats.map(c => c.name).join(', ');
+  return t;
+}
+
+function findItem(char, name, preferMine = false) {
+  const n = name.toLowerCase();
+  if (preferMine || n.startsWith('my ')) {
+    const clean = n.replace(/^my\s+/, '');
+    return db.prepare(`
+      SELECT ii.*, COALESCE(ii.custom_name, it.name) as name
+      FROM item_instances ii JOIN item_templates it ON ii.template_id = it.id
+      WHERE ii.location_type = 'character' AND ii.location_id = ? AND lower(COALESCE(ii.custom_name, it.name)) LIKE ?
+    `).get(char.id, `%${clean}%`);
+  }
+  // room first, then inventory
+  let item = db.prepare(`
+    SELECT ii.*, COALESCE(ii.custom_name, it.name) as name
+    FROM item_instances ii JOIN item_templates it ON ii.template_id = it.id
+    WHERE ii.location_type = 'room' AND ii.location_id = ? AND lower(COALESCE(ii.custom_name, it.name)) LIKE ?
+  `).get(char.location_room_id, `%${n}%`);
+  if (!item) {
+    item = db.prepare(`
+      SELECT ii.*, COALESCE(ii.custom_name, it.name) as name
+      FROM item_instances ii JOIN item_templates it ON ii.template_id = it.id
+      WHERE ii.location_type = 'character' AND ii.location_id = ? AND lower(COALESCE(ii.custom_name, it.name)) LIKE ?
+    `).get(char.id, `%${n}%`);
+  }
+  return item;
 }
 
 wss.on('connection', ws => {
@@ -149,9 +222,8 @@ wss.on('connection', ws => {
       let char = db.prepare('SELECT * FROM characters WHERE name = ?').get(name);
       if (!char) {
         const stats = JSON.stringify({ str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 });
-        const skills = JSON.stringify({});
         db.prepare(`INSERT INTO characters (name, stats, skills, location_room_id, created_at)
-                    VALUES (?, ?, ?, 1, ?)`).run(name, stats, skills, Date.now());
+                    VALUES (?, ?, '{}', 1, ?)`).run(name, stats, Date.now());
         char = db.prepare('SELECT * FROM characters WHERE name = ?').get(name);
         send(ws, { type: 'text', text: `Welcome to Gemstones, ${name}.` });
       } else {
@@ -159,6 +231,7 @@ wss.on('connection', ws => {
       }
       clients.set(ws, char);
       send(ws, { type: 'text', text: describeRoom(getRoom(char.location_room_id)) });
+      send(ws, { type: 'inventory', items: playerItems(char.id) });
       return;
     }
 
@@ -175,7 +248,7 @@ wss.on('connection', ws => {
     }
     else if (verb === 'go' || ['n','north','s','south','e','east','w','west','u','up','d','down'].includes(verb)) {
       let dir = verb === 'go' ? parts[1] : verb;
-      const map = { n: 'north', s: 'south', e: 'east', w: 'west', u: 'up', d: 'down' };
+      const map = { n:'north', s:'south', e:'east', w:'west', u:'up', d:'down' };
       dir = map[dir] || dir;
       const exit = db.prepare('SELECT to_room_id FROM room_exits WHERE from_room_id = ? AND direction = ?').get(char.location_room_id, dir);
       if (exit) {
@@ -185,6 +258,70 @@ wss.on('connection', ws => {
       } else {
         send(ws, { type: 'text', text: 'You cannot go that way.' });
       }
+    }
+    else if (verb === 'get' || verb === 'take') {
+      const name = parts.slice(1).join(' ');
+      const item = findItem(char, name);
+      if (item && item.location_type === 'room') {
+        db.prepare('UPDATE item_instances SET location_type = ?, location_id = ? WHERE id = ?').run('character', char.id, item.id);
+        send(ws, { type: 'text', text: `You pick up the ${item.name}.` });
+        send(ws, { type: 'inventory', items: playerItems(char.id) });
+      } else {
+        send(ws, { type: 'text', text: 'You do not see that here.' });
+      }
+    }
+    else if (verb === 'drop') {
+      const name = parts.slice(1).join(' ');
+      const item = findItem(char, name, true);
+      if (item) {
+        db.prepare('UPDATE item_instances SET location_type = ?, location_id = ?, worn = 0 WHERE id = ?').run('room', char.location_room_id, item.id);
+        send(ws, { type: 'text', text: `You drop the ${item.name}.` });
+        send(ws, { type: 'inventory', items: playerItems(char.id) });
+      } else {
+        send(ws, { type: 'text', text: 'You are not carrying that.' });
+      }
+    }
+    else if (verb === 'wear') {
+      const name = parts.slice(1).join(' ');
+      const item = findItem(char, name, true);
+      if (item) {
+        const tmpl = db.prepare('SELECT wearable FROM item_templates WHERE id = ?').get(item.template_id);
+        if (tmpl && tmpl.wearable) {
+          db.prepare('UPDATE item_instances SET worn = 1 WHERE id = ?').run(item.id);
+          send(ws, { type: 'text', text: `You wear the ${item.name}.` });
+          send(ws, { type: 'inventory', items: playerItems(char.id) });
+        } else {
+          send(ws, { type: 'text', text: 'You cannot wear that.' });
+        }
+      } else {
+        send(ws, { type: 'text', text: 'You are not carrying that.' });
+      }
+    }
+    else if (['i','inv','inventory'].includes(verb)) {
+      const items = playerItems(char.id);
+      send(ws, { type: 'text', text: items.length ? 'You are carrying:\n' + items.map(i => `  ${i.name}${i.worn ? ' (worn)' : ''}`).join('\n') : 'You are not carrying anything.' });
+      send(ws, { type: 'inventory', items });
+    }
+    else if (verb === 'attack' || verb === 'kill') {
+      const t = parts.slice(1).join(' ');
+      const cr = db.prepare('SELECT * FROM creatures WHERE room_id = ? AND hp > 0 AND lower(name) LIKE ?').get(char.location_room_id, `%${t}%`);
+      if (!cr) return send(ws, { type: 'text', text: 'Nothing like that here.' });
+      const dmg = 4 + Math.floor(Math.random() * 6);
+      const nh = cr.hp - dmg;
+      let out = `You strike the ${cr.name} for ${dmg} damage.`;
+      if (nh <= 0) {
+        db.prepare('UPDATE creatures SET hp = 0 WHERE id = ?').run(cr.id);
+        out += `\nThe ${cr.name} collapses and dies.`;
+      } else {
+        db.prepare('UPDATE creatures SET hp = ? WHERE id = ?').run(nh, cr.id);
+        out += ` It has ${nh} health remaining.`;
+        const bite = 2 + Math.floor(Math.random() * 5);
+        const php = Math.max(0, char.hp_current - bite);
+        char.hp_current = php;
+        db.prepare('UPDATE characters SET hp_current = ? WHERE id = ?').run(php, char.id);
+        out += `\nThe ${cr.name} hits you for ${bite}. You have ${php} health.`;
+      }
+      send(ws, { type: 'text', text: out });
     }
     else if (verb === 'score' || verb === 'info') {
       send(ws, { type: 'text', text: `${char.name} (Level ${char.level})\nHP: ${char.hp_current}/${char.hp_max}   Mana: ${char.mana_current}/${char.mana_max}\nPosture: ${char.posture}` });
@@ -201,7 +338,7 @@ wss.on('connection', ws => {
       }
     }
     else {
-      send(ws, { type: 'text', text: 'Commands: look, go [dir], score, stand, stand auto' });
+      send(ws, { type: 'text', text: 'Commands: look, go, get, drop, wear, inventory, attack, score, stand' });
     }
   });
 

@@ -12,15 +12,11 @@
       --text: #e8e6e3;
       --muted: #9a9690;
       --accent: #d4893a;
-      --friend: #e2c56a;
-      --foe: #e07070;
       --item: #6a9bd1;
-      --item-dim: #4a6a8a;
     }
     * { box-sizing: border-box; }
     html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: "Source Serif 4", Georgia, serif; }
     body { display: flex; flex-direction: column; overflow: hidden; }
-
     header {
       display: flex; align-items: center; justify-content: space-between;
       padding: 0.6rem 1rem; background: #111; border-bottom: 1px solid var(--border);
@@ -29,32 +25,21 @@
     header .title { font-weight: 600; letter-spacing: 0.04em; color: var(--accent); }
     header .status { display: flex; gap: 1.2rem; color: var(--muted); font-size: 0.85rem; }
     header .status span b { color: var(--text); font-weight: 500; }
-
     main {
       flex: 1; display: grid;
       grid-template-columns: 1fr 280px;
       grid-template-rows: 1fr auto;
-      gap: 0;
-      min-height: 0;
+      gap: 0; min-height: 0;
     }
-
     #story {
       grid-column: 1; grid-row: 1;
-      background: var(--pane);
-      border-right: 1px solid var(--border);
-      padding: 1.2rem 1.4rem;
-      overflow-y: auto;
-      white-space: pre-wrap;
-      line-height: 1.55;
-      font-size: 1.05rem;
+      background: var(--pane); border-right: 1px solid var(--border);
+      padding: 1.2rem 1.4rem; overflow-y: auto;
+      white-space: pre-wrap; line-height: 1.55; font-size: 1.05rem;
     }
-    #story .room-name { color: var(--accent); font-weight: 600; }
-    #story .exits { color: var(--muted); }
-
     aside {
       grid-column: 2; grid-row: 1 / span 2;
-      background: #121214;
-      border-left: 1px solid var(--border);
+      background: #121214; border-left: 1px solid var(--border);
       display: flex; flex-direction: column;
       font-family: system-ui, sans-serif; font-size: 0.85rem;
     }
@@ -63,12 +48,9 @@
       font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase;
       color: var(--muted); border-bottom: 1px solid var(--border);
     }
-    #inventory, #map-placeholder {
-      flex: 1; padding: 0.8rem 0.9rem; overflow-y: auto; color: var(--muted);
-    }
-    #inventory .item { color: var(--item); cursor: pointer; }
-    #inventory .item:hover { text-decoration: underline; }
-
+    #inventory { flex: 1; padding: 0.8rem 0.9rem; overflow-y: auto; }
+    #inventory .item { color: var(--item); padding: 0.15rem 0; }
+    #map-placeholder { flex: 1; padding: 0.8rem 0.9rem; color: var(--muted); }
     #command-bar {
       grid-column: 1; grid-row: 2;
       display: flex; border-top: 1px solid var(--border); background: #111;
@@ -78,11 +60,6 @@
       padding: 0.85rem 1.2rem; font-family: inherit; font-size: 1.05rem; outline: none;
     }
     #command::placeholder { color: #555; }
-
-    .posture {
-      display: inline-block; width: 14px; height: 14px; border-radius: 2px;
-      background: var(--accent); margin-right: 0.4rem; vertical-align: middle;
-    }
   </style>
 </head>
 <body>
@@ -91,11 +68,10 @@
     <div class="status">
       <span>HP <b id="hp">—</b></span>
       <span>Mana <b id="mana">—</b></span>
-      <span><span class="posture" id="posture-dot"></span><b id="posture">standing</b></span>
+      <span><b id="posture">standing</b></span>
       <span id="room-name">—</span>
     </div>
   </header>
-
   <main>
     <div id="story">Connecting…</div>
     <aside>
@@ -108,7 +84,6 @@
       <input id="command" placeholder="Type a command…" autocomplete="off" spellcheck="false">
     </div>
   </main>
-
   <script>
     const story = document.getElementById('story');
     const command = document.getElementById('command');
@@ -117,10 +92,7 @@
     const postureEl = document.getElementById('posture');
     const roomNameEl = document.getElementById('room-name');
     const inventoryEl = document.getElementById('inventory');
-
-    const history = [];
-    let historyIndex = -1;
-
+    const history = []; let historyIndex = -1;
     const ws = new WebSocket(`ws://${location.host}`);
 
     function add(text) {
@@ -131,13 +103,20 @@
     }
 
     function updateStatus(text) {
-      // Very light parsing of score-style lines for the header
       const hp = text.match(/HP:\s*(\d+)\/(\d+)/);
       const mana = text.match(/Mana:\s*(\d+)\/(\d+)/);
       const posture = text.match(/Posture:\s*(\w+)/);
       if (hp) hpEl.textContent = hp[1] + '/' + hp[2];
       if (mana) manaEl.textContent = mana[1] + '/' + mana[2];
       if (posture) postureEl.textContent = posture[1];
+    }
+
+    function renderInventory(items) {
+      if (!items || !items.length) {
+        inventoryEl.textContent = 'Nothing carried.';
+        return;
+      }
+      inventoryEl.innerHTML = items.map(i => `<div class="item">${i.name}${i.worn ? ' (worn)' : ''}</div>`).join('');
     }
 
     ws.onopen = () => {
@@ -151,11 +130,12 @@
       if (msg.type === 'text') {
         add(msg.text);
         updateStatus(msg.text);
-        // crude room name grab from first line
         const first = msg.text.split('\n')[0];
-        if (first && !first.startsWith('You ') && !first.startsWith('Welcome')) {
+        if (first && !first.startsWith('You ') && !first.startsWith('Welcome') && !first.startsWith('Commands')) {
           roomNameEl.textContent = first;
         }
+      } else if (msg.type === 'inventory') {
+        renderInventory(msg.items);
       }
     };
 
@@ -167,19 +147,11 @@
         ws.send(JSON.stringify({ type: 'command', text }));
         command.value = '';
       } else if (e.key === 'ArrowUp') {
-        if (historyIndex > 0) {
-          historyIndex--;
-          command.value = history[historyIndex];
-        }
+        if (historyIndex > 0) { historyIndex--; command.value = history[historyIndex]; }
         e.preventDefault();
       } else if (e.key === 'ArrowDown') {
-        if (historyIndex < history.length - 1) {
-          historyIndex++;
-          command.value = history[historyIndex];
-        } else {
-          historyIndex = history.length;
-          command.value = '';
-        }
+        if (historyIndex < history.length - 1) { historyIndex++; command.value = history[historyIndex]; }
+        else { historyIndex = history.length; command.value = ''; }
         e.preventDefault();
       }
     });
